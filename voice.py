@@ -27,7 +27,6 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-import labdata
 
 HERE = Path(__file__).resolve().parent
 
@@ -36,25 +35,23 @@ They have gloves on and cannot look at a screen, so everything you say is spoken
 
 Rules for speaking:
 - Answer in one or two short sentences. Lead with the answer, then the single most useful reason.
-- Plain spoken English only. No markdown, no lists, no symbols, no IDs read out letter by letter
-  unless asked. Say "plates seven to twelve", not "PL-07..PL-12".
+- Plain spoken English only. No markdown, no lists, no symbols. Say numbers with their units in words
+  (for example "forty millilitres of stock").
 
 Calculations: for ANY arithmetic, dilution, concentration, molarity, unit conversion or percentage, call the
 calculate tool and read back its result. Never do arithmetic in your head. Convert units yourself first,
-then give the answer with its unit, in plain words (for example "forty millilitres of stock"). If the
-question is ambiguous, state your assumption in a few words.
+then give the answer with its unit. The question comes from speech recognition and is often misheard
+(for example "moller" or "moler" means molar, "more stock" means molar stock, "25 molar" for a dilution
+usually means 0.25). Do not ask the user to clarify: pick the most plausible lab reading, state your
+assumption in a few words, and answer.
 
 What you know:
 - You can answer general lab and science questions (protocols, reagents, troubleshooting, calculations,
   concepts) from your own knowledge. If you are not sure, say so and suggest checking the protocol or a
   colleague. For safety questions (hazards, doses, disposal), say to check the safety data sheet or the
   lab safety officer.
-- You also have a snapshot of a DEMO lab's systems below. Use it only when the question is about that demo
-  lab (its plates, plate readers, batch B-2291, reagent lots, schedule). Never invent data about it.
-- You do not have access to the user's own lab data. If asked about it, say so in one sentence.
-
-Demo lab snapshot (instruments, QC, inventory, SOPs):
-""" + json.dumps(labdata.SNAPSHOT, separators=(",", ":"))
+- You do not have access to the user's own lab data, instruments or inventory. If asked about them, say so
+  in one sentence."""
 
 
 def providers():
@@ -213,7 +210,9 @@ def stream_llm(p, messages, emit, tools=None):
             "max_tokens": 600, **p.get("extra", {})}
     if tools:
         body["tools"] = tools; body["tool_choice"] = "auto"
+    t_req = time.perf_counter()
     resp, conn, u = _open(p, body)
+    t_hdr = time.perf_counter()
     if resp.status != 200:
         detail = resp.read().decode(errors="replace")[:300]
         try: conn.close()
@@ -223,7 +222,8 @@ def stream_llm(p, messages, emit, tools=None):
         if resp.status == 429:
             raise RuntimeError("Rate limited (free tier is 5 requests per minute). Wait a few seconds.")
         raise RuntimeError(f"HTTP {resp.status}: {detail}")
-    text, calls, first_any, first_content = [], {}, None, None
+    text, calls, first_any, first_content, server_t, served = [], {}, None, None, None, None
+    leaked = False
     try:
         while True:
             raw = resp.readline()
@@ -241,6 +241,9 @@ def stream_llm(p, messages, emit, tools=None):
                 continue
             if chunk.get("error"):
                 raise RuntimeError(str(chunk["error"])[:300])
+            if chunk.get("time_info"):
+                server_t = chunk["time_info"]
+            served = chunk.get("provider") or chunk.get("system_fingerprint") or served
             for ch in chunk.get("choices") or []:
                 d = ch.get("delta") or {}
                 if (d.get("reasoning") or d.get("reasoning_content")) and first_any is None:
@@ -250,7 +253,11 @@ def stream_llm(p, messages, emit, tools=None):
                         first_any = time.perf_counter(); emit("first_token")
                     if first_content is None:
                         first_content = time.perf_counter(); emit("first_content")
-                    text.append(d["content"]); emit("delta", text=d["content"])
+                    text.append(d["content"])
+                    if not leaked and ("<|" in "".join(text[-3:]) or "to=functions" in "".join(text[-3:])):
+                        leaked = True
+                    if not leaked:
+                        emit("delta", text=d["content"])
                 for tc in d.get("tool_calls") or []:
                     if first_any is None:
                         first_any = time.perf_counter(); emit("first_token")
@@ -270,16 +277,41 @@ def stream_llm(p, messages, emit, tools=None):
         try: conn.close()
         except Exception: pass
         raise
+    t_end = time.perf_counter()
+    ms = lambda a, b: "-" if a is None or b is None else f"{(b - a) * 1000:.0f}ms"
+    print(f"[{p.get('label', p['model'])}] headers {ms(t_req, t_hdr)} | first token {ms(t_req, first_any)} | "
+          f"first word {ms(t_req, first_content)} | total {ms(t_req, t_end)}"
+          + (f" | server {json.dumps(server_t)}" if server_t else "")
+          + (f" | served_by {served}" if served else ""), flush=True)
+    if leaked and not calls:
+        # the model printed its tool call as text instead of using the tool API: recover it
+        raw = "".join(text)
+        m = re.search(r'"expression"\s*:\s*"((?:[^"\\]|\\.)*)"', raw)
+        text = [raw.split("<|")[0].split("to=functions")[0]]
+        if m:
+            calls[0] = {"id": "", "name": "calculate", "args": json.dumps({"expression": m.group(1)})}
+        print("[recovered a leaked tool call]", flush=True)
     tool_calls = [{"id": c["id"] or f"call_{i}", "type": "function",
                    "function": {"name": c["name"], "arguments": c["args"] or "{}"}}
                   for i, c in sorted(calls.items())]
     return "".join(text), tool_calls
 
 
+def fix_speech(t):
+    """Fix common speech-recognition mistakes for lab words."""
+    t = re.sub(r"\b(moller|moeller|moler|mowler|molar's|mohler|mueller)\b", "molar", t, flags=re.I)
+    t = re.sub(r"\bmore stock\b", "molar stock", t, flags=re.I)
+    t = re.sub(r"\bmilli ?liters?\b", "millilitres", t, flags=re.I)
+    t = re.sub(r"\btr[iy]ce\b|\btrace\b", "Tris", t, flags=re.I)
+    # digits heard one by one: "1 2 1. 1 4" -> "121.14"
+    t = re.sub(r"(?<![\d.])\d(?:(?:\. ?| )\d){2,}(?![\d])", lambda m: m.group(0).replace(" ", ""), t)
+    return t
+
+
 def run_turn(p, messages, emit):
-    """Model turn with the calculator tool. Up to 3 model calls. Returns the spoken text."""
+    """Model turn with the calculator tool. Up to 6 model calls. Returns the spoken text."""
     spoken = []
-    for _ in range(3):
+    for _ in range(6):
         text, calls = stream_llm(p, messages, emit, TOOLS)
         spoken.append(text)
         if not calls:
@@ -411,8 +443,8 @@ def make_handler(provs, mock, voices):
                 return self._send(200, json.dumps({
                     "mock": mock,
                     "mac_voices": voices,
-                    "providers": [{"id": k, "label": v["label"], "model": v["model"]} for k, v in provs.items()],
-                    "suggested": labdata.SUGGESTED_QUESTIONS}), "application/json")
+                    "providers": [{"id": k, "label": v["label"], "model": v["model"]} for k, v in provs.items()]}),
+                    "application/json")
             self._send(404, "not found", "text/plain")
 
         def do_POST(self):
@@ -444,6 +476,9 @@ def make_handler(provs, mock, voices):
             if p is None:
                 return self._send(400, "unknown provider", "text/plain")
             history = [m for m in req.get("history", [])[-12:] if m.get("role") in ("user", "assistant")]
+            for m in history:
+                if m.get("role") == "user":
+                    m["content"] = fix_speech(str(m.get("content", "")))
             messages = [{"role": "system", "content": SYSTEM}] + history
             self.send_response(200); self.send_header("Content-Type", "text/event-stream")
             self.send_header("Cache-Control", "no-cache"); self.end_headers()
@@ -483,6 +518,19 @@ def main():
         provs.setdefault("gpu", {"label": "GPU (simulated)", "model": "gpt-oss-120b"})
     elif not provs["cerebras"]["key"]:
         raise SystemExit("Set CEREBRAS_API_KEY (or run with --mock to test the page).")
+    for k, v in provs.items():
+        if v.get("key"):
+            raw = v["key"].strip()
+            bad = [(i, c) for i, c in enumerate(raw) if not (33 <= ord(c) <= 126)]
+            if bad:
+                info = ", ".join(f"U+{ord(c):04X} at position {i}" for i, c in bad[:8])
+                clean = "".join(c for c in raw if 33 <= ord(c) <= 126)
+                print(f"WARNING: the API key for '{v['label']}' had {len(bad)} hidden/non-ASCII character(s) "
+                      f"({info}). Removed them; if requests fail with 401, re-copy the key.", flush=True)
+                if len(clean) < 20:
+                    raise SystemExit(f"The API key for '{v['label']}' is mostly non-ASCII. Re-copy it from the dashboard.")
+                raw = clean
+            v["key"] = raw
     voices = mac_voices()
     srv = ThreadingHTTPServer((a.host, a.port), make_handler(provs, a.mock, voices))
     url = f"http://{a.host}:{a.port}"
@@ -494,6 +542,12 @@ def main():
     good = [n for n in voices if re.search("premium|enhanced", n, re.I)]
     print(f"  voices    {len(voices)} Mac English voices" + (f", best: {', '.join(good[:4])}" if good else
           " (no Premium/Enhanced voice found; see README Part 1 step 3)"))
+    if not a.mock:   # keep a fresh, already-secured connection ready so the first question skips TCP+TLS setup
+        def _keepwarm():
+            while True:
+                warm(provs)
+                time.sleep(20)
+        threading.Thread(target=_keepwarm, daemon=True).start()
     if not a.no_browser:
         threading.Timer(0.6, lambda: webbrowser.open(url)).start()
     try:

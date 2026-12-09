@@ -51,7 +51,7 @@
 <body>
 <div class="mock" id="mock">SIMULATED MODEL — NOT REAL API CALLS — DO NOT RECORD</div>
 <header>
-  <div><h1>Bench</h1><div class="sub">Lab assistant · demo data</div></div>
+  <div><h1>Bench</h1><div class="sub">Lab assistant</div></div>
   <select id="voice" title="Voice"></select>
   <div class="seg" id="seg"></div>
 </header>
@@ -64,6 +64,7 @@
     </div>
     <div class="row">
       <input id="txt" placeholder="Ask Bench">
+      <button id="stopbtn" title="Stop talking (Esc)" style="background:#2a1d1f;color:#ff8a8a;border:1px solid #4a2b2f;border-radius:8px;padding:8px 14px;font-weight:600;cursor:pointer">Stop</button>
       <label class="hf"><input type="checkbox" id="hands"> hands-free</label>
     </div>
   </section>
@@ -143,11 +144,13 @@ function renderBar(parts, total, p){
 
 // ---------- speech out (sentence streaming)
 let speakQueue = 0, audioChain = Promise.resolve(), audioGen = 0, curAudio = null;
+let muted = false;
 function stopSpeaking(){
-  speechSynthesis.cancel(); audioGen++; if (curAudio){ curAudio.pause(); curAudio = null; }
+  muted = true; speechSynthesis.cancel(); audioGen++; if (curAudio){ curAudio.pause(); curAudio = null; }
   audioChain = Promise.resolve(); if (speakQueue){ speakQueue = 0; $('#micbtn').className = ''; }
 }
 function speak(text, onFirstStart){
+  if (muted) return;
   if (typeof voice === 'string' && voice.startsWith('mac:')) return speakMac(text, onFirstStart);
   const u = new SpeechSynthesisUtterance(text);
   if (voice) u.voice = voice; u.rate = 1.08;
@@ -177,23 +180,40 @@ function afterSpeech(){
 }
 
 // ---------- speech in
+// Chrome ends a recognition at the first short pause, which cuts people off mid-question. Instead we keep
+// listening and only send the question after PAUSE_MS of silence (change with ?pause=2000 in the address).
+const PAUSE_MS = Number(new URLSearchParams(location.search).get('pause')) || 1500;
+let sendNow = null;
 function listen(){
   if (!SR){ setStatus('Voice input needs Chrome'); return; }
-  if (listening || busy) return;
+  if (listening){ if (sendNow) sendNow(); return; }      // pressing space while listening sends right away
+  if (busy) return;
   stopSpeaking();
-  rec = new SR(); rec.lang = 'en-US'; rec.interimResults = true; rec.continuous = false;
-  let finalText = '';
+  rec = new SR(); rec.lang = 'en-US'; rec.interimResults = true; rec.continuous = true;
+  let text = '', timer = null, sent = false;
+  const heard = () => text.trim();
+  const submit = () => {
+    if (sent) return; const q = heard(); if (!q) return;
+    sent = true; clearTimeout(timer); sendNow = null; rec.onend = null; listening = false;
+    try{ rec.stop(); }catch(_){}
+    $('#micbtn').className = ''; $('#interim').textContent = '';
+    ask(q, performance.now());
+  };
+  sendNow = submit;
   rec.onstart = () => { listening = true; $('#micbtn').className = 'listening'; setStatus('Listening'); };
   rec.onresult = e => {
-    let interim = '';
-    for (const r of e.results){ if (r.isFinal) finalText = r[0].transcript; else interim += r[0].transcript; }
-    $('#interim').textContent = interim;
-    if (finalText){ const t = performance.now(); rec.onend = null; listening = false; try{rec.stop()}catch(_){};
-      $('#micbtn').className=''; $('#interim').textContent=''; ask(finalText.trim(), t); }
+    let t = '';
+    for (const r of e.results) t += r[0].transcript + ' ';
+    text = t; $('#interim').textContent = heard();
+    clearTimeout(timer); timer = setTimeout(submit, PAUSE_MS);   // every new word restarts the countdown
   };
-  rec.onerror = e => { setStatus(e.error === 'no-speech' ? '' : 'Mic error: ' + e.error); };
-  rec.onend = () => { listening = false; $('#micbtn').className = ''; if (!busy && $('#status').textContent === 'Listening') setStatus('');
-    if (!busy && $('#hands').checked && !speakQueue) setTimeout(listen, 300); };  // keep listening through silence
+  rec.onerror = e => { setStatus(e.error === 'no-speech' || e.error === 'aborted' ? '' : 'Mic error: ' + e.error); };
+  rec.onend = () => {
+    clearTimeout(timer); sendNow = null; listening = false; $('#micbtn').className = '';
+    if (!sent && heard()){ submit(); return; }                 // Chrome stopped by itself: send what we have
+    if (!busy && $('#status').textContent === 'Listening') setStatus('');
+    if (!busy && !sent && $('#hands').checked && !speakQueue) setTimeout(listen, 300);   // keep listening through silence
+  };
   rec.start();
 }
 
@@ -264,6 +284,7 @@ async function ask(q, tHeard){
 // ---------- wiring
 $('#micbtn').onclick = listen;
 $('#hands').onchange = e => { if (e.target.checked) listen(); else if (rec){ try{ rec.abort(); }catch(_){} } };
+$('#stopbtn').onclick = () => stopSpeaking();
 $('#txt').onkeydown = e => { if (e.key === 'Enter'){ ask(e.target.value.trim()); e.target.value=''; } };
 document.addEventListener('keydown', e => {
   if (e.target === $('#txt')) return;
