@@ -1,0 +1,16 @@
+services:
+  - type: web
+    name: bench
+    runtime: python
+    plan: free
+    buildCommand: "true"
+    startCommand: python3 voice.py --host 0.0.0.0 --no-browser
+    envVars:
+      - key: CEREBRAS_API_KEY
+        sync: false
+      - key: ACCESS_CODE
+        sync: false
+      - key: HOSTED
+        value: "1"
+      - key: PYTHON_VERSION
+        value: "3.12.3"

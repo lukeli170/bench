@@ -1,0 +1,283 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Bench Voice Agent</title>
+<style>
+  :root{--bg:#0b0d10;--panel:#13161b;--line:#232830;--text:#e8eaed;--dim:#8a919c;--faint:#5b626d;
+        --cb:#f26b1d;--gpu:#5b8def;--ok:#3ecf8e;--warn:#e5b454;--bad:#ff6b6b;--mono:ui-monospace,SFMono-Regular,Menlo,monospace}
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--text);font:15px/1.45 -apple-system,BlinkMacSystemFont,"Inter",Segoe UI,sans-serif}
+  .mock{background:#7a1f1f;color:#fff;text-align:center;font-weight:700;padding:6px;letter-spacing:.08em;display:none}
+  header{padding:20px 32px 14px;border-bottom:1px solid var(--line);display:flex;align-items:center;gap:20px;flex-wrap:wrap}
+  header h1{margin:0;font-size:20px} header .sub{color:var(--dim);font-size:13px}
+  .seg{margin-left:auto;display:flex;border:1px solid var(--line);border-radius:10px;overflow:hidden}
+  .seg button{background:transparent;color:var(--dim);border:0;padding:9px 16px;font-weight:600;font-size:14px;cursor:pointer}
+  .seg button.on[data-p=cerebras]{background:var(--cb);color:#000} .seg button.on[data-p=gpu]{background:var(--gpu);color:#000}
+  main{display:grid;grid-template-columns:1.25fr 1fr;gap:18px;padding:18px 32px;align-items:start}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:18px}
+  #convo{height:58vh;overflow-y:auto;display:flex;flex-direction:column;gap:10px}
+  .msg{max-width:88%;padding:10px 14px;border-radius:12px;white-space:pre-wrap}
+  .msg.user{align-self:flex-end;background:#1d232c} .msg.bot{align-self:flex-start;background:#161b21;border:1px solid var(--line)}
+  .msg .tag{display:block;font-size:11px;color:var(--faint);margin-bottom:3px;font-family:var(--mono)}
+  .msg.bot.cerebras{border-left:3px solid var(--cb)} .msg.bot.gpu{border-left:3px solid var(--gpu)}
+  .msg.err{color:var(--bad)}
+  .calc{display:block;margin-top:8px;font-family:var(--mono);font-size:12px;color:var(--faint)}
+  .mic{display:flex;align-items:center;gap:14px;margin-top:14px}
+  #micbtn{width:64px;height:64px;border-radius:50%;border:2px solid var(--line);background:#1a1f26;color:var(--text);font-size:26px;cursor:pointer;flex:none}
+  #micbtn.listening{border-color:var(--ok);box-shadow:0 0 0 6px rgba(62,207,142,.15)} #micbtn.speaking{border-color:var(--cb)}
+  #status{color:var(--dim);font-size:13px;min-height:18px} #interim{color:var(--text)}
+  .row{display:flex;gap:10px;margin-top:12px}
+  #txt{flex:1;background:#0e1114;border:1px solid var(--line);color:var(--text);border-radius:8px;padding:10px;font-size:14px}
+  label.hf{display:flex;gap:6px;align-items:center;color:var(--dim);font-size:13px;white-space:nowrap}
+  .big{font-family:var(--mono);font-size:64px;font-weight:800;line-height:1;font-variant-numeric:tabular-nums}
+  .big.cerebras{color:var(--cb)} .big.gpu{color:var(--gpu)}
+  .cap{color:var(--dim);font-size:13px;margin-top:6px}
+  .bar{display:flex;height:16px;border-radius:5px;overflow:hidden;margin:14px 0 6px;background:#0e1114}
+  .bar span{display:block;height:100%}
+  .legend{display:flex;gap:14px;font-size:11.5px;color:var(--faint);flex-wrap:wrap}
+  .legend i{display:inline-block;width:9px;height:9px;border-radius:2px;margin-right:4px;vertical-align:-1px}
+  .avg{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:16px}
+  .avg div{background:#0e1114;border:1px solid var(--line);border-radius:8px;padding:10px}
+  .avg b{display:block;font-family:var(--mono);font-size:22px} .avg span{color:var(--faint);font-size:11px;text-transform:uppercase;letter-spacing:.06em}
+  .avg .c b{color:var(--cb)} .avg .g b{color:var(--gpu)}
+  h3{margin:18px 0 8px;font-size:12px;letter-spacing:.08em;text-transform:uppercase;color:var(--faint)}
+  select{margin-left:auto;background:transparent;color:var(--dim);border:1px solid var(--line);border-radius:8px;padding:8px;max-width:220px}
+  .seg{margin-left:0}
+  @media (max-width:900px){main{grid-template-columns:1fr;padding:16px}header{padding:16px}}
+</style>
+</head>
+<body>
+<div class="mock" id="mock">SIMULATED MODEL — NOT REAL API CALLS — DO NOT RECORD</div>
+<header>
+  <div><h1>Bench</h1><div class="sub">Lab assistant · demo data</div></div>
+  <select id="voice" title="Voice"></select>
+  <div class="seg" id="seg"></div>
+</header>
+<main>
+  <section class="card">
+    <div id="convo"></div>
+    <div class="mic">
+      <button id="micbtn" title="Talk (space)">🎙</button>
+      <div><div id="status"></div><div id="interim"></div></div>
+    </div>
+    <div class="row">
+      <input id="txt" placeholder="Ask Bench">
+      <label class="hf"><input type="checkbox" id="hands"> hands-free</label>
+    </div>
+  </section>
+  <section class="card">
+    <div class="big cerebras" id="lat">—</div>
+    <div class="cap" id="latcap">time to first word</div>
+    <div class="bar" id="bar"></div>
+    <div class="legend">
+      <span><i style="background:#3a4250"></i>network + queue</span>
+      <span><i style="background:#8a6bd6"></i>model thinking</span>
+      <span><i style="background:#3ecf8e"></i>first sentence</span>
+      <span><i style="background:#e5b454"></i>speech engine</span>
+    </div>
+    <div class="avg" id="avg"></div>
+  </section>
+</main>
+
+<script>
+const $ = s => document.querySelector(s);
+let cfg, provider = 'cerebras', history = [], busy = false, listening = false;
+const stats = {};                       // provider -> [latency ms]
+const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+let rec = null, voice = null;
+
+// ---------- voices
+// Two voice sources: the Mac's own voices via the local server (`say`, includes Premium voices Chrome
+// can't see), and the browser's voices. Option values are "mac:NAME" or "web:NAME".
+let macVoices = [];
+function loadVoices(){
+  const vs = speechSynthesis.getVoices().filter(v => v.lang.startsWith('en'));
+  if (macVoices.length){
+    const mrank = n => (/premium/i.test(n) ? 0 : /enhanced/i.test(n) ? 10 : 20)
+         + (/^ava/i.test(n) ? 0 : /^zoe/i.test(n) ? 1 : /^evan/i.test(n) ? 2 : /^samantha/i.test(n) ? 3 : 5);
+    const best = macVoices.slice().sort((a, b) => mrank(a) - mrank(b))[0];
+    if (!voice || typeof voice === 'string') voice = voice || 'mac:' + best;
+    $('#voice').innerHTML = macVoices.map(n => `<option value="mac:${n}" ${('mac:'+n)===voice?'selected':''}>${n}</option>`).join('')
+      + vs.map(v => `<option value="web:${v.name}">${v.name} (browser)</option>`).join('');
+    return;
+  }
+  if (!vs.length) return;
+  const rank = v => { const n = v.name;
+    return (/premium/i.test(n) ? 0 : /enhanced/i.test(n) ? 10 : 20)
+         + (/^ava/i.test(n) ? 0 : /^zoe/i.test(n) ? 1 : /^evan/i.test(n) ? 2 : /^samantha/i.test(n) ? 3 : 5)
+         + (v.lang === 'en-US' ? 0 : 0.5); };
+  voice = vs.slice().sort((a, b) => rank(a) - rank(b))[0];
+  $('#voice').innerHTML = vs.map(v => `<option value="web:${v.name}" ${v===voice?'selected':''}>${v.name}</option>`).join('');
+}
+speechSynthesis.onvoiceschanged = loadVoices;
+$('#voice').onchange = e => { const v = e.target.value;
+  voice = v.startsWith('mac:') ? v : speechSynthesis.getVoices().find(x => 'web:' + x.name === v); };
+
+// ---------- ui helpers
+function addMsg(cls, text, tag){
+  const d = document.createElement('div'); d.className = 'msg ' + cls;
+  if (tag) d.innerHTML = `<span class="tag">${tag}</span>`;
+  const t = document.createElement('span'); t.textContent = text; d.appendChild(t);
+  $('#convo').appendChild(d); $('#convo').scrollTop = 1e9; return t;
+}
+function setStatus(s){ $('#status').textContent = s; }
+function label(p){ return (cfg.providers.find(x => x.id === p) || {}).label || p; }
+function renderSeg(){
+  $('#seg').innerHTML = cfg.providers.map(p => `<button data-p="${p.id}" class="${p.id===provider?'on':''}">${p.label}</button>`).join('');
+  $('#seg').querySelectorAll('button').forEach(b => b.onclick = () => { provider = b.dataset.p; renderSeg(); });
+}
+function renderAvg(){
+  $('#avg').innerHTML = cfg.providers.map(p => {
+    const a = stats[p.id] || []; const m = a.length ? Math.round(a.slice().sort((x,y)=>x-y)[Math.floor(a.length/2)]) : null;
+    return `<div class="${p.id==='cerebras'?'c':'g'}"><b>${m===null?'—':m+' ms'}</b><span>${p.label} median · ${a.length} turns</span></div>`;
+  }).join('');
+}
+function renderBar(parts, total, p){
+  $('#lat').textContent = Math.round(total) + ' ms'; $('#lat').className = 'big ' + p;
+  const cols = ['#3a4250','#8a6bd6','#3ecf8e','#e5b454'];
+  const scale = Math.max(total, 3000);
+  $('#bar').innerHTML = parts.map((v,i) => `<span style="width:${Math.max(0,v)/scale*100}%;background:${cols[i]}"></span>`).join('');
+}
+
+// ---------- speech out (sentence streaming)
+let speakQueue = 0, audioChain = Promise.resolve(), audioGen = 0, curAudio = null;
+function stopSpeaking(){
+  speechSynthesis.cancel(); audioGen++; if (curAudio){ curAudio.pause(); curAudio = null; }
+  audioChain = Promise.resolve(); if (speakQueue){ speakQueue = 0; $('#micbtn').className = ''; }
+}
+function speak(text, onFirstStart){
+  if (typeof voice === 'string' && voice.startsWith('mac:')) return speakMac(text, onFirstStart);
+  const u = new SpeechSynthesisUtterance(text);
+  if (voice) u.voice = voice; u.rate = 1.08;
+  speakQueue++;
+  u.onstart = () => { onFirstStart && onFirstStart(); $('#micbtn').className = 'speaking'; setStatus(''); };
+  u.onend = u.onerror = () => { if (--speakQueue === 0) afterSpeech(); };
+  speechSynthesis.speak(u);
+}
+function speakMac(text, onFirstStart){
+  // synthesize right away (in parallel with earlier sentences), play strictly in order
+  const gen = audioGen; speakQueue++;
+  const audio = fetch('/tts', {method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({text, voice: voice.slice(4)})})
+    .then(r => { if (!r.ok) throw new Error('tts ' + r.status); return r.blob(); });
+  const done = () => { if (gen === audioGen && --speakQueue === 0) afterSpeech(); };
+  audioChain = audioChain.then(() => audio).then(blob => new Promise(res => {
+    if (gen !== audioGen) return res();
+    const a = new Audio(URL.createObjectURL(blob)); a.playbackRate = 1.05; curAudio = a;
+    a.onplaying = () => { onFirstStart && onFirstStart(); onFirstStart = null; $('#micbtn').className = 'speaking'; setStatus(''); };
+    a.onended = a.onerror = () => { res(); done(); };
+    a.play().catch(() => { res(); done(); });
+  })).catch(() => done());
+}
+function afterSpeech(){
+  $('#micbtn').className = '';
+  if (!busy && $('#hands').checked) setTimeout(listen, 250);
+}
+
+// ---------- speech in
+function listen(){
+  if (!SR){ setStatus('Voice input needs Chrome'); return; }
+  if (listening || busy) return;
+  stopSpeaking();
+  rec = new SR(); rec.lang = 'en-US'; rec.interimResults = true; rec.continuous = false;
+  let finalText = '';
+  rec.onstart = () => { listening = true; $('#micbtn').className = 'listening'; setStatus('Listening'); };
+  rec.onresult = e => {
+    let interim = '';
+    for (const r of e.results){ if (r.isFinal) finalText = r[0].transcript; else interim += r[0].transcript; }
+    $('#interim').textContent = interim;
+    if (finalText){ const t = performance.now(); rec.onend = null; listening = false; try{rec.stop()}catch(_){};
+      $('#micbtn').className=''; $('#interim').textContent=''; ask(finalText.trim(), t); }
+  };
+  rec.onerror = e => { setStatus(e.error === 'no-speech' ? '' : 'Mic error: ' + e.error); };
+  rec.onend = () => { listening = false; $('#micbtn').className = ''; if (!busy && $('#status').textContent === 'Listening') setStatus('');
+    if (!busy && $('#hands').checked && !speakQueue) setTimeout(listen, 300); };  // keep listening through silence
+  rec.start();
+}
+
+// ---------- ask
+async function ask(q, tHeard){
+  if (!q || busy) return;
+  busy = true; tHeard = tHeard || performance.now();
+  const p = provider;
+  addMsg('user', q); history.push({role:'user', content:q});
+  setStatus('Thinking');
+  const out = addMsg('bot ' + p, '', cfg.providers.length > 1 ? label(p) : null);
+  let buf = '', full = '', firstToken = null, firstContent = null, firstSentence = null, firstVoice = null, spokeAny = false;
+  const markVoice = () => { if (!firstVoice){ firstVoice = performance.now(); finish(); } };
+  const flush = (force) => {
+    // speak complete sentences as soon as they exist
+    let m;
+    while ((m = buf.match(/^([\s\S]*?[.!?])(\s+|$)/)) && (m[1].length >= 18 || force) && (m[2] || force)){
+      emitSentence(m[1]); buf = buf.slice(m[0].length);
+    }
+    if (!firstSentence){   // start speaking at the first clause instead of waiting for a full sentence
+      const m2 = buf.match(/^([\s\S]{25,}?[,;:])\s/);
+      if (m2){ emitSentence(m2[1]); buf = buf.slice(m2[0].length); }
+    }
+    if (buf.length > 140){ const i = buf.lastIndexOf(', '); if (i > 40){ emitSentence(buf.slice(0, i+1)); buf = buf.slice(i+2); } }
+    if (force && buf.trim()){ emitSentence(buf); buf = ''; }
+  };
+  const emitSentence = s => { s = s.trim(); if (!s) return;
+    if (!firstSentence){ firstSentence = performance.now();
+      // if the speech engine never starts (no voices, muted), still show the timing up to the first sentence
+      setTimeout(() => { if (!firstVoice){ firstVoice = firstSentence; finish(true); } }, 2500); }
+    speak(s, spokeAny ? null : markVoice); spokeAny = true; };
+  function finish(noAudio){
+    const total = firstVoice - tHeard;
+    const net = (firstToken ?? firstSentence) - tHeard;
+    const think = (firstContent ?? firstSentence) - (firstToken ?? firstSentence);
+    const sent = firstSentence - (firstContent ?? firstSentence);
+    const tts = firstVoice - firstSentence;
+    renderBar([net, think, sent, tts], total, p);
+    $('#latcap').textContent = `${label(p)} · time to first ${noAudio ? 'sentence (no audio)' : 'word'}`;
+    (stats[p] = stats[p] || []).push(total); renderAvg();
+  }
+  try{
+    const r = await fetch('/ask', {method:'POST', headers:{'Content-Type':'application/json'},
+                                   body: JSON.stringify({provider:p, history})});
+    const rd = r.body.getReader(); const dec = new TextDecoder(); let raw = '';
+    while (true){
+      const {value, done} = await rd.read(); if (done) break;
+      raw += dec.decode(value, {stream:true});
+      let i; while ((i = raw.indexOf('\n\n')) >= 0){
+        const line = raw.slice(0, i).trim(); raw = raw.slice(i + 2);
+        if (!line.startsWith('data:')) continue;
+        const ev = JSON.parse(line.slice(5));
+        if (ev.type === 'first_token' && !firstToken) firstToken = performance.now();
+        else if (ev.type === 'first_content' && !firstContent) firstContent = performance.now();
+        else if (ev.type === 'delta'){ full += ev.text; buf += ev.text; out.textContent = full; $('#convo').scrollTop = 1e9; flush(false); }
+        else if (ev.type === 'tool'){ const c = document.createElement('span'); c.className = 'calc';
+          c.textContent = ev.expr + ' = ' + ev.result; out.parentNode.appendChild(c); }
+        else if (ev.type === 'error'){ out.parentNode.classList.add('err'); out.textContent = ev.message; }
+      }
+    }
+    flush(true);
+    if (full) history.push({role:'assistant', content:full});
+  } catch(e){ out.textContent = 'Error: ' + e.message; out.parentNode.classList.add('err'); }
+  busy = false; setStatus('');
+  if (!spokeAny && $('#hands').checked) setTimeout(listen, 400);
+}
+
+// ---------- wiring
+$('#micbtn').onclick = listen;
+$('#hands').onchange = e => { if (e.target.checked) listen(); else if (rec){ try{ rec.abort(); }catch(_){} } };
+$('#txt').onkeydown = e => { if (e.key === 'Enter'){ ask(e.target.value.trim()); e.target.value=''; } };
+document.addEventListener('keydown', e => {
+  if (e.target === $('#txt')) return;
+  if (e.code === 'Space'){ e.preventDefault(); listen(); }
+  if (e.key === 'g' || e.key === 'G'){ const ids = cfg.providers.map(p=>p.id); provider = ids[(ids.indexOf(provider)+1)%ids.length]; renderSeg(); }
+  if (e.key === 'Escape'){ stopSpeaking(); }
+});
+(async () => {
+  cfg = await (await fetch('/config')).json();
+  if (cfg.mock) $('#mock').style.display = 'block';
+  renderSeg(); renderAvg();
+  macVoices = cfg.mac_voices || []; loadVoices();
+  if (!SR) setStatus('Voice input needs Chrome');
+})();
+</script>
+</body>
+</html>
